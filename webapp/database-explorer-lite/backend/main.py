@@ -2743,6 +2743,30 @@ def _generated_config_path(output_dir: Path) -> Path | None:
     return next((p for p in candidates if p.exists() and p.is_file()), None)
 
 
+def _first_not_none(*values: Any) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _format_target_summary(property_names: Any, target_values: Any) -> str | None:
+    if not isinstance(target_values, (list, tuple)) or not target_values:
+        return None
+    names = property_names if isinstance(property_names, (list, tuple)) else []
+    parts: list[str] = []
+    for idx, val in enumerate(target_values):
+        if val is None:
+            continue
+        if isinstance(val, float) and val.is_integer():
+            val_str = str(int(val))
+        else:
+            val_str = str(val)
+        name = str(names[idx]).strip() if idx < len(names) and names[idx] is not None else ""
+        parts.append(f"{name}={val_str}" if name else val_str)
+    return ", ".join(parts) if parts else None
+
+
 def _read_generated_config_summary(output_dir: Path) -> dict[str, Any]:
     path = _generated_config_path(output_dir)
     if path is None:
@@ -2753,6 +2777,9 @@ def _read_generated_config_summary(output_dir: Path) -> dict[str, Any]:
     except Exception:
         return {}
 
+    if not isinstance(raw, dict):
+        return {}
+
     def dig(*keys: str):
         cur: Any = raw
         for key in keys:
@@ -2761,16 +2788,111 @@ def _read_generated_config_summary(output_dir: Path) -> dict[str, Any]:
             cur = cur.get(key)
         return cur
 
+    property_names = _first_not_none(
+        dig("interference", "property_names"),
+        raw.get("property_names"),
+    )
+    target_values = _first_not_none(
+        dig("interference", "target_values"),
+        raw.get("target_values"),
+    )
+    target_summary = _format_target_summary(property_names, target_values)
+
+    ref_raw = _first_not_none(
+        dig("interference", "condition_configs", "reference_structure_path"),
+        raw.get("reference_structure_path"),
+    )
+    reference_structure = Path(str(ref_raw)).name if ref_raw else None
+
+    denoising_strength = _first_not_none(
+        dig("interference", "condition_configs", "inpaint_cfgs", "denoising_strength"),
+        dig("interference", "condition_configs", "denoising_strength"),
+        raw.get("denoising_strength"),
+    )
+    constraint_strength = _first_not_none(
+        dig("interference", "condition_configs", "inpaint_cfgs", "constraint_strength"),
+        dig("interference", "condition_configs", "outpaint_cfgs", "constraint_strength"),
+    )
+
     out = {
-        "num_generate": raw.get("num_generate") or dig("interference", "num_generate"),
-        "batch_size": raw.get("batch_size") or dig("interference", "batch_size"),
-        "n_frames": raw.get("n_frames") or dig("interference", "n_frames"),
-        "diffusion_steps": raw.get("diffusion_steps") or dig("diffusion_steps"),
-        "seed": raw.get("seed") or dig("interference", "seed"),
-        "max_mol_size": raw.get("max_mol_size") or dig("interference", "max_mol_size"),
+        "num_generate": _first_not_none(raw.get("num_generate"), dig("interference", "num_generate")),
+        "batch_size": _first_not_none(raw.get("batch_size"), dig("interference", "batch_size")),
+        "n_frames": _first_not_none(raw.get("n_frames"), dig("interference", "n_frames")),
+        "diffusion_steps": _first_not_none(raw.get("diffusion_steps"), dig("interference", "diffusion_steps")),
+        "seed": _first_not_none(raw.get("seed"), dig("interference", "seed")),
+        "max_mol_size": _first_not_none(raw.get("max_mol_size"), dig("interference", "max_mol_size")),
+        "task_type": _first_not_none(dig("interference", "task_type"), raw.get("task_type")),
+        "sampling_mode": _first_not_none(dig("interference", "sampling_mode"), raw.get("sampling_mode")),
+        "cfg_scale": _first_not_none(
+            dig("interference", "condition_configs", "cfg_scale"),
+            dig("interference", "cfg_scale"),
+            raw.get("cfg_scale"),
+        ),
+        "cfg_scale_schedule": _first_not_none(
+            dig("interference", "condition_configs", "cfg_scale_schedule"),
+            dig("interference", "cfg_scale_schedule"),
+        ),
+        "property_names": list(property_names) if isinstance(property_names, (list, tuple)) and property_names else None,
+        "target_values": list(target_values) if isinstance(target_values, (list, tuple)) and target_values else None,
+        "target": target_summary,
+        "denoising_strength": denoising_strength,
+        "constraint_strength": constraint_strength,
+        "reference_structure": reference_structure,
     }
 
     return {k: v for k, v in out.items() if v is not None}
+
+
+def _generated_provenance_columns(
+    model: str,
+    date: str,
+    token: str,
+    config: dict[str, Any],
+    count: int,
+) -> tuple[dict[str, list[Any]], list[str], list[str], list[str]]:
+    """Build per-molecule provenance columns from generation folder + config summary."""
+    columns: dict[str, list[Any]] = {}
+    numeric_cols: list[str] = []
+    categorical_cols: list[str] = []
+    column_order: list[str] = []
+
+    def add_cat(name: str, value: Any) -> None:
+        if value is None:
+            return
+        text = str(value).strip()
+        if not text:
+            return
+        columns[name] = [text] * count
+        categorical_cols.append(name)
+        column_order.append(name)
+
+    def add_num(name: str, value: Any) -> None:
+        if value is None or isinstance(value, bool):
+            return
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(num):
+            return
+        scalar: int | float = int(num) if isinstance(value, int) else num
+        columns[name] = [scalar] * count
+        numeric_cols.append(name)
+        column_order.append(name)
+
+    add_cat("gen_model", model)
+    add_cat("gen_run", f"{date}/{token}")
+    add_cat("gen_task_type", config.get("task_type"))
+    add_cat("gen_sampling_mode", config.get("sampling_mode"))
+    add_num("gen_seed", config.get("seed"))
+    add_num("gen_steps", config.get("diffusion_steps"))
+    add_num("gen_cfg_scale", config.get("cfg_scale"))
+    add_cat("gen_cfg_schedule", config.get("cfg_scale_schedule"))
+    add_cat("gen_target", config.get("target"))
+    add_num("gen_denoising_strength", config.get("denoising_strength"))
+    add_cat("gen_reference", config.get("reference_structure"))
+
+    return columns, numeric_cols, categorical_cols, column_order
 
 
 @app.get("/generated/tree")
@@ -2868,15 +2990,25 @@ def generated_load(payload: GeneratedLoadRequest):
         ids.append(mol_id)
         xyz_by_id[mol_id] = path.read_text(encoding="utf-8", errors="replace")
 
+    config = _read_generated_config_summary(output_dir)
+    columns, numeric_cols, categorical_cols, column_order = _generated_provenance_columns(
+        model=payload.model,
+        date=payload.date,
+        token=payload.token,
+        config=config,
+        count=len(ids),
+    )
+
     return {
         "ids": ids,
-        "columns": {},
+        "columns": columns,
         "meta": {
-            "numericColumns": [],
-            "categoricalColumns": [],
+            "numericColumns": numeric_cols,
+            "categoricalColumns": categorical_cols,
         },
+        "columnOrder": column_order,
         "xyzById": xyz_by_id,
-        "config": _read_generated_config_summary(output_dir),
+        "config": config,
         "files": [p.name for p in xyz_files],
     }
 

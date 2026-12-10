@@ -195,16 +195,44 @@ export default function GeneratedMoleculesBuilder({ onRegisterSource }: Generate
         55
       )
 
+      const numericSet = new Set<string>(Array.isArray(data.meta?.numericColumns) ? data.meta.numericColumns : [])
+      const categoricalSet = new Set<string>(Array.isArray(data.meta?.categoricalColumns) ? data.meta.categoricalColumns : [])
+      const rawColumns: Record<string, any[]> = data.columns && typeof data.columns === 'object' ? data.columns : {}
+      const rawOrder: string[] = Array.isArray(data.columnOrder)
+        ? data.columnOrder
+        : Object.keys(rawColumns)
+
+      const columns: Dataset['columns'] = {
+        data_source: data.ids.map(() => finalSourceLabel),
+      }
+      const numericColumns: string[] = []
+      const categoricalColumns: string[] = ['data_source']
+      const columnOrder: string[] = ['data_source']
+
+      for (const colName of rawOrder) {
+        if (!colName || colName === 'data_source') continue
+        const vals = rawColumns[colName]
+        if (!Array.isArray(vals) || vals.length !== data.ids.length) continue
+        if (numericSet.has(colName)) {
+          columns[colName] = Float32Array.from(vals, v => (v === null || v === undefined || v === '' ? Number.NaN : Number(v)))
+          numericColumns.push(colName)
+        } else {
+          columns[colName] = vals.map(v => (v === null || v === undefined ? '' : String(v)))
+          if (!categoricalSet.size || categoricalSet.has(colName) || !numericSet.has(colName)) {
+            categoricalColumns.push(colName)
+          }
+        }
+        columnOrder.push(colName)
+      }
+
       const incoming: Dataset = {
         ids: data.ids,
-        columns: {
-          data_source: data.ids.map(() => finalSourceLabel),
-        },
+        columns,
         meta: {
-          numericColumns: [],
-          categoricalColumns: ['data_source'],
+          numericColumns,
+          categoricalColumns,
         },
-        columnOrder: ['data_source'],
+        columnOrder,
       }
 
       updateOverlay('Registering generated source…', 'Source will be compiled when requested.', 85)
@@ -265,7 +293,7 @@ export default function GeneratedMoleculesBuilder({ onRegisterSource }: Generate
       </div>
 
       <div className="legend mb-md">
-        Add XYZ molecules from a generated output folder. These rows will only contain ID and data_source; all other existing columns are filled as missing values.
+        Add XYZ molecules from a generated output folder. Each molecule is registered with its ID, data_source, and saved run-configuration provenance columns (model, run, task type, seed, steps, and conditioning/inpainting settings when present); other dataset columns are filled as missing values.
       </div>
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
@@ -406,11 +434,18 @@ export default function GeneratedMoleculesBuilder({ onRegisterSource }: Generate
                 <div style={{ padding: '0 10px 10px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
                   {[
                     ['Total molecules', selectedRun.config?.num_generate ?? selectedRun.molecule_count],
+                    ['Task type', selectedRun.config?.task_type],
+                    ['Sampling mode', selectedRun.config?.sampling_mode],
                     ['Batch size', selectedRun.config?.batch_size],
                     ['Frames', selectedRun.config?.n_frames],
                     ['Diffusion steps', selectedRun.config?.diffusion_steps],
                     ['Seed', selectedRun.config?.seed],
                     ['Max size', selectedRun.config?.max_mol_size],
+                    ...(selectedRun.config?.target !== undefined ? [['Target', selectedRun.config.target]] : []),
+                    ...(selectedRun.config?.cfg_scale !== undefined ? [['CFG scale', selectedRun.config.cfg_scale]] : []),
+                    ...(selectedRun.config?.cfg_scale_schedule !== undefined ? [['CFG schedule', selectedRun.config.cfg_scale_schedule]] : []),
+                    ...(selectedRun.config?.denoising_strength !== undefined ? [['Denoising strength', selectedRun.config.denoising_strength]] : []),
+                    ...(selectedRun.config?.reference_structure !== undefined ? [['Reference', selectedRun.config.reference_structure]] : []),
                   ].map(([label, value]) => (
                     <div key={String(label)}>
                       <div className="legend">{label}</div>
