@@ -1,7 +1,8 @@
 site_name: AutomaticMolCraft
+site_url: https://lcmd-epfl.github.io/AutomaticMolCraft/
 site_description: User tutorial for the AutomaticMolCraft web UI
-repo_url: https://github.com/pregHosh/AutomaticMolCraftt
-repo_name: pregHosh/AutomaticMolCraftt
+repo_url: https://github.com/lcmd-epfl/AutomaticMolCraft
+repo_name: lcmd-epfl/AutomaticMolCraft
 docs_dir: docs
 site_dir: site
 
